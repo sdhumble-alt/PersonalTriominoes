@@ -23,7 +23,7 @@
 <script type="text/babel">
 const { useState, useRef } = React;
 
-const BONUS = { hexagon: 50, bridge: 40, chicken_foot: 40, triples: 10 };
+const BONUS = { hexagon: 50, bridge: 40, triples: 10 };
 const PENALTY_DRAW = -5;
 const PENALTY_SKIP = -10;
 const PENALTY_CANT_PLAY = -25;
@@ -115,6 +115,35 @@ function useNumPad() {
   return { expr, waiting, total, handleKey, reset };
 }
 
+function RoundTable({ players, rounds, scores }) {
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table style={S.table}>
+        <thead>
+          <tr>
+            <th style={{ ...S.th, textAlign: "left" }}>Round</th>
+            {players.map((p, i) => <th key={i} style={{ ...S.th, color: p.color.bg }}>{p.name}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rounds.map((r, ri) => (
+            <tr key={ri}>
+              <td style={{ ...S.td, textAlign: "left", color: "#8a9bb5" }}>{r.round}</td>
+              {r.scores.map((s, i) => (
+                <td key={i} style={{ ...S.td, color: s >= 0 ? "#2ecc71" : "#e74c3c" }}>{s >= 0 ? "+" : ""}{s}</td>
+              ))}
+            </tr>
+          ))}
+          <tr>
+            <td style={{ ...S.td, ...S.totalCell, textAlign: "left" }}>Total</td>
+            {scores.map((s, i) => <td key={i} style={{ ...S.td, ...S.totalCell }}>{s}</td>)}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function App() {
   const [screen, setScreen] = useState("setup");
   const [players, setPlayers] = useState([
@@ -125,11 +154,14 @@ function App() {
   const [rounds, setRounds] = useState([]);
   const [currentRound, setCurrentRound] = useState(1);
   const [roundScores, setRoundScores] = useState([]);
-  const [activePlayer, setActivePlayer] = useState(null);
-  const [entryMode, setEntryMode] = useState(null);
+  // phase: "entry" (players taking turns) | "summary" (round complete)
+  const [phase, setPhase] = useState("entry");
+  const [turnIdx, setTurnIdx] = useState(0);
+  // snapshots so the last confirmed entry in this round can be undone
+  const [undoStack, setUndoStack] = useState([]);
 
   const tileNumPad = useNumPad();
-  const [bonuses, setBonuses] = useState({ hexagon: false, bridge: false, chicken_foot: false, triples: false });
+  const [bonuses, setBonuses] = useState({ hexagon: false, bridge: false, triples: false });
   const [drawCount, setDrawCount] = useState(0);
   const [skipped, setSkipped] = useState(false);
   const [cantPlay, setCantPlay] = useState(false);
@@ -149,29 +181,36 @@ function App() {
     setPlayers(players.filter((_, idx) => idx !== i));
   };
   const updateName = (i, val) => {
-    const p = [...players]; p[i].name = val; setPlayers(p);
-  };
-  const startGame = () => {
-    setScores(players.map(() => 0));
-    setRoundScores(players.map(() => 0));
-    setRounds([]);
-    setCurrentRound(1);
-    setTileDeductions([]);
-    setScreen("game");
+    setPlayers(players.map((p, idx) => idx === i ? { ...p, name: val } : p));
   };
 
-  // Score entry
-  const openEntry = (playerIdx) => {
-    setActivePlayer(playerIdx);
-    setEntryMode({ playerIdx });
+  const resetEntryFields = () => {
     tileNumPad.reset();
-    setBonuses({ hexagon: false, bridge: false, chicken_foot: false, triples: false });
+    setBonuses({ hexagon: false, bridge: false, triples: false });
     setDrawCount(0);
     setSkipped(false);
     setCantPlay(false);
     setFirstPlay(false);
   };
 
+  const startTurn = (idx) => {
+    setTurnIdx(idx);
+    resetEntryFields();
+  };
+
+  const startGame = () => {
+    setScores(players.map(() => 0));
+    setRoundScores(players.map(() => 0));
+    setRounds([]);
+    setCurrentRound(1);
+    setTileDeductions([]);
+    setUndoStack([]);
+    setPhase("entry");
+    startTurn(0);
+    setScreen("game");
+  };
+
+  // Score entry
   const calcEntry = () => {
     if (cantPlay) return PENALTY_CANT_PLAY;
     if (skipped) return PENALTY_SKIP;
@@ -179,7 +218,6 @@ function App() {
     if (firstPlay) total += FIRST_PLAY_BONUS;
     if (bonuses.hexagon) total += BONUS.hexagon;
     if (bonuses.bridge) total += BONUS.bridge;
-    if (bonuses.chicken_foot) total += BONUS.chicken_foot;
     if (bonuses.triples) total += BONUS.triples;
     total += drawCount * PENALTY_DRAW;
     return total;
@@ -187,25 +225,47 @@ function App() {
 
   const confirmEntry = () => {
     const delta = calcEntry();
-    const pi = entryMode.playerIdx;
+    setUndoStack(u => [...u, { scores, roundScores, rounds, turnIdx, phase }]);
     const newScores = [...scores];
-    newScores[pi] = Math.max(0, newScores[pi] + delta);
+    newScores[turnIdx] = newScores[turnIdx] + delta;
     const newRound = [...roundScores];
-    newRound[pi] += delta;
+    newRound[turnIdx] = delta;
     setScores(newScores);
     setRoundScores(newRound);
-    setEntryMode(null);
-    setActivePlayer(null);
+
+    const next = turnIdx + 1;
+    if (next < players.length) {
+      startTurn(next);
+    } else {
+      setRounds([...rounds, { round: currentRound, scores: newRound, totals: newScores }]);
+      setPhase("summary");
+    }
   };
 
-  const finishRound = () => {
-    setRounds([...rounds, { round: currentRound, scores: [...roundScores], totals: [...scores] }]);
+  const undoLast = () => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    setUndoStack(undoStack.slice(0, -1));
+    setScores(prev.scores);
+    setRoundScores(prev.roundScores);
+    setRounds(prev.rounds);
+    setPhase(prev.phase);
+    startTurn(prev.turnIdx);
+  };
+
+  const nextRound = () => {
     setRoundScores(players.map(() => 0));
     setCurrentRound(currentRound + 1);
+    setUndoStack([]);
+    setPhase("entry");
+    startTurn(0);
   };
 
   const endGame = () => {
-    finishRound();
+    // Keep a partially-played round if anyone has already scored in it
+    if (phase === "entry" && turnIdx > 0) {
+      setRounds([...rounds, { round: currentRound, scores: [...roundScores], totals: [...scores] }]);
+    }
     setDeductTarget(null);
     deductNumPad.reset();
     setScreen("history");
@@ -213,8 +273,6 @@ function App() {
 
   const newGame = () => {
     setScreen("setup");
-    setEntryMode(null);
-    setActivePlayer(null);
   };
 
   // Deductions
@@ -224,7 +282,7 @@ function App() {
     const val = deductNumPad.total;
     if (val <= 0) return;
     const newScores = [...scores];
-    newScores[deductTarget] = Math.max(0, newScores[deductTarget] - val);
+    newScores[deductTarget] = newScores[deductTarget] - val;
     setScores(newScores);
     setTileDeductions(d => [...d, { playerIdx: deductTarget, value: val }]);
     setDeductTarget(null);
@@ -249,7 +307,7 @@ function App() {
         </div>
 
         <div style={S.card}>
-          <h2 style={S.sectionTitle}>Players</h2>
+          <h2 style={S.sectionTitle}>Players (in turn order)</h2>
           {players.map((p, i) => (
             <div key={i} style={{ ...S.playerRow, borderLeft: `4px solid ${p.color.bg}` }}>
               <div style={{ ...S.colorDot, background: p.color.bg }} />
@@ -270,8 +328,8 @@ function App() {
         <div style={S.card}>
           <h2 style={S.sectionTitle}>Quick Reference</h2>
           <div style={S.refGrid}>
-            {[["Hexagon","+50"],["Bridge","+40"],["Chicken Foot","+40"],["Triples","+10"],
-              ["Draw tile","−5 each"],["Skip turn","−10"],["Can't play","−25"],["First play","+10"]
+            {[["Hexagon","+50"],["Bridge","+40"],["Triples","+10"],["First play","+10"],
+              ["Draw tile","−5 each"],["Skip turn","−10"],["Can't play","−25"]
             ].map(([label, val]) => (
               <div key={label} style={S.refRow}>
                 <span style={S.refLabel}>{label}</span>
@@ -369,25 +427,8 @@ function App() {
 
           {rounds.length > 0 && (
             <div style={S.card}>
-              <h2 style={S.sectionTitle}>Round History</h2>
-              <div style={{ overflowX: "auto" }}>
-                <table style={S.table}>
-                  <thead>
-                    <tr>
-                      <th style={S.th}>Round</th>
-                      {players.map((p, i) => <th key={i} style={{ ...S.th, color: p.color.bg }}>{p.name}</th>)}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rounds.map((r, ri) => (
-                      <tr key={ri}>
-                        <td style={S.td}>{r.round}</td>
-                        {r.totals.map((t, i) => <td key={i} style={S.td}>{t}</td>)}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <h2 style={S.sectionTitle}>Round by Round</h2>
+              <RoundTable players={players} rounds={rounds} scores={scores} />
             </div>
           )}
 
@@ -399,6 +440,9 @@ function App() {
 
   // ── GAME ───────────────────────────────────────────
   const turnScore = calcEntry();
+  const inEntry = phase === "entry";
+  const current = inEntry ? players[turnIdx] : null;
+  const isLastTurn = turnIdx === players.length - 1;
   return (
     <div style={S.root}>
       <div style={S.bg} />
@@ -411,34 +455,66 @@ function App() {
           <span style={S.roundBadge}>Round {currentRound}</span>
         </div>
 
+        {/* Round controls — above the scores */}
+        {inEntry ? (
+          <div style={S.actionBar}>
+            <span style={S.turnInfo}>Turn {turnIdx + 1} of {players.length}</span>
+            {undoStack.length > 0 && (
+              <button style={S.smallBtn} onClick={undoLast}>↶ Undo last</button>
+            )}
+            <button style={S.smallBtn} onClick={endGame}>End Game</button>
+          </div>
+        ) : (
+          <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
+            <button style={{ ...S.endBtn, flex: 2 }} onClick={nextRound}>Next Round →</button>
+            <button style={S.roundBtn} onClick={endGame}>End Game</button>
+          </div>
+        )}
+
+        {!inEntry && (
+          <div style={S.roundCompleteBanner}>
+            Round {currentRound} complete
+            <button style={S.linkBtn} onClick={undoLast}>↶ Fix last entry</button>
+          </div>
+        )}
+
         <div style={S.scoreGrid}>
-          {players.map((p, i) => (
-            <div key={i} style={{
-              ...S.scoreCard,
-              background: activePlayer === i ? p.color.bg : "#1e2330",
-              border: activePlayer === i ? `2px solid ${p.color.light}` : "2px solid #2a3044",
-              cursor: entryMode ? "default" : "pointer",
-              transform: activePlayer === i ? "scale(1.03)" : "scale(1)",
-            }} onClick={() => !entryMode && openEntry(i)}>
-              <div style={{ ...S.playerInitial, background: activePlayer === i ? "rgba(255,255,255,0.2)" : p.color.bg }}>
-                {p.name[0].toUpperCase()}
+          {players.map((p, i) => {
+            const isActive = inEntry && turnIdx === i;
+            const hasScored = !inEntry || i < turnIdx;
+            return (
+              <div key={i} style={{
+                ...S.scoreCard,
+                cursor: "default",
+                background: isActive ? p.color.bg : "#1e2330",
+                border: isActive ? `2px solid ${p.color.light}` : "2px solid #2a3044",
+                transform: isActive ? "scale(1.03)" : "scale(1)",
+              }}>
+                <div style={{ ...S.playerInitial, background: isActive ? "rgba(255,255,255,0.2)" : p.color.bg }}>
+                  {(p.name[0] || "?").toUpperCase()}
+                </div>
+                <div style={S.playerCardName}>{p.name}</div>
+                <div style={S.playerTotal}>{scores[i]}</div>
+                {hasScored ? (
+                  <div style={{ ...S.roundDelta, color: roundScores[i] >= 0 ? "#2ecc71" : "#e74c3c" }}>
+                    {roundScores[i] >= 0 ? "+" : ""}{roundScores[i]} this round
+                  </div>
+                ) : (
+                  <div style={{ ...S.roundDelta, color: isActive ? "rgba(255,255,255,0.85)" : "#4a5a7a" }}>
+                    {isActive ? "scoring now" : "waiting"}
+                  </div>
+                )}
               </div>
-              <div style={S.playerCardName}>{p.name}</div>
-              <div style={S.playerTotal}>{scores[i]}</div>
-              <div style={{ ...S.roundDelta, color: roundScores[i] >= 0 ? "#2ecc71" : "#e74c3c" }}>
-                {roundScores[i] >= 0 ? "+" : ""}{roundScores[i]} this round
-              </div>
-              {!entryMode && <div style={S.tapHint}>tap to score</div>}
-            </div>
-          ))}
+            );
+          })}
         </div>
 
-        {entryMode && (
+        {inEntry && (
           <div style={S.entryPanel}>
-            <div style={{ ...S.entryHeader, background: players[entryMode.playerIdx].color.bg }}>
+            <div style={{ ...S.entryHeader, background: current.color.bg }}>
               <TriangleIcon size={16} color="#fff" />
-              <span style={{ ...S.entryTitle, flex: 1 }}>Scoring: {players[entryMode.playerIdx].name}</span>
-              <button style={S.headerCancelBtn} onClick={() => { setEntryMode(null); setActivePlayer(null); }}>Cancel</button>
+              <span style={{ ...S.entryTitle, flex: 1 }}>Scoring: {current.name}</span>
+              <button style={S.headerCancelBtn} onClick={resetEntryFields}>Clear</button>
               <button style={S.headerConfirmBtn} onClick={confirmEntry}>Confirm</button>
             </div>
 
@@ -462,7 +538,7 @@ function App() {
               <div style={S.fieldGroup}>
                 <label style={S.fieldLabel}>Bonuses</label>
                 <div style={S.bonusGrid}>
-                  {[["hexagon","Hexagon +50"],["bridge","Bridge +40"],["chicken_foot","Chicken Foot +40"],["triples","Triples +10"]].map(([key, label]) => (
+                  {[["hexagon","Hexagon +50"],["bridge","Bridge +40"],["triples","Triples +10"]].map(([key, label]) => (
                     <button key={key}
                       style={{ ...S.bonusBtn, ...(bonuses[key] ? S.bonusBtnOn : {}) }}
                       onClick={() => setBonuses(b => ({ ...b, [key]: !b[key] }))}
@@ -491,17 +567,19 @@ function App() {
               </div>
 
               <div style={{ display: "flex", gap: 10 }}>
-                <button style={S.cancelBtn} onClick={() => { setEntryMode(null); setActivePlayer(null); }}>Cancel</button>
-                <button style={{ ...S.confirmBtn, background: players[entryMode.playerIdx].color.bg }} onClick={confirmEntry}>Confirm</button>
+                <button style={S.cancelBtn} onClick={resetEntryFields}>Clear</button>
+                <button style={{ ...S.confirmBtn, background: current.color.bg }} onClick={confirmEntry}>
+                  {isLastTurn ? "Confirm & End Round" : `Confirm → ${players[turnIdx + 1].name}`}
+                </button>
               </div>
             </div>
           </div>
         )}
 
-        {!entryMode && (
-          <div style={{ display: "flex", gap: 10 }}>
-            <button style={S.roundBtn} onClick={finishRound}>Finish Round</button>
-            <button style={S.endBtn} onClick={endGame}>End Game</button>
+        {!inEntry && (
+          <div style={S.card}>
+            <h2 style={S.sectionTitle}>Round by Round</h2>
+            <RoundTable players={players} rounds={rounds} scores={scores} />
           </div>
         )}
       </div>
@@ -577,6 +655,12 @@ const S = {
   table: { width: "100%", borderCollapse: "collapse", fontFamily: "sans-serif", fontSize: 13 },
   th: { padding: "8px 10px", textAlign: "right", color: "#8a9bb5", borderBottom: "1px solid #2a3350", fontSize: 12, letterSpacing: 1 },
   td: { padding: "7px 10px", textAlign: "right", color: "#e8e0d0", borderBottom: "1px solid #1a2035" },
+  actionBar: { display: "flex", alignItems: "center", gap: 8, marginBottom: 16, background: "#1a2035", border: "1px solid #2a3350", borderRadius: 10, padding: "8px 10px" },
+  turnInfo: { flex: 1, fontSize: 12, color: "#8a9bb5", fontFamily: "sans-serif", letterSpacing: 1 },
+  smallBtn: { background: "#2a3350", border: "none", borderRadius: 8, color: "#e8e0d0", padding: "8px 12px", cursor: "pointer", fontFamily: "sans-serif", fontSize: 12 },
+  roundCompleteBanner: { display: "flex", justifyContent: "space-between", alignItems: "center", fontFamily: "sans-serif", fontSize: 13, color: "#2ecc71", letterSpacing: 1, marginBottom: 10 },
+  linkBtn: { background: "none", border: "none", color: "#8a9bb5", fontSize: 12, cursor: "pointer", fontFamily: "sans-serif", textDecoration: "underline", padding: 0 },
+  totalCell: { fontWeight: "bold", color: "#f0c040", borderTop: "1px solid #2a3350", borderBottom: "none" },
 };
 
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);
