@@ -21,7 +21,43 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
 
 <script type="text/babel">
-const { useState, useRef } = React;
+const { useState, useRef, useEffect } = React;
+
+// ── Saved players (this browser only) ───────────────
+const STORAGE_KEY = "triominoes.players.v1";
+let nextId = 1;
+const newId = () => nextId++;
+
+function storageGet() {
+  try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
+}
+function storageSet(value) {
+  try { localStorage.setItem(STORAGE_KEY, value); } catch {}
+}
+function storageRemove() {
+  try { localStorage.removeItem(STORAGE_KEY); } catch {}
+}
+
+function loadSavedPlayers() {
+  try {
+    const raw = storageGet();
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data.players) || data.players.length < 2) return null;
+    return data.players.slice(0, 6).map((p, i) => ({
+      id: newId(),
+      name: String(p.name ?? ""),
+      color: COLORS.find(c => c.bg === p.color) || COLORS[i],
+    }));
+  } catch { return null; }
+}
+
+function defaultPlayers() {
+  return [
+    { id: newId(), name: "Player 1", color: COLORS[0] },
+    { id: newId(), name: "Player 2", color: COLORS[1] },
+  ];
+}
 
 const BONUS = { hexagon: 50, bridge: 40, triples: 10 };
 const PENALTY_DRAW = -5;
@@ -157,10 +193,74 @@ function RoundTable({ players, rounds, scores, deductions = null }) {
 
 function App() {
   const [screen, setScreen] = useState("setup");
-  const [players, setPlayers] = useState([
-    { name: "Player 1", color: COLORS[0] },
-    { name: "Player 2", color: COLORS[1] },
-  ]);
+  const [initialSaved] = useState(loadSavedPlayers);
+  const [players, setPlayers] = useState(() => initialSaved || defaultPlayers());
+  const [rememberPlayers, setRememberPlayers] = useState(initialSaved !== null);
+
+  // Keep the saved list in step with the setup screen while "Remember" is on
+  useEffect(() => {
+    if (!rememberPlayers) return;
+    storageSet(JSON.stringify({ players: players.map(p => ({ name: p.name, color: p.color.bg })) }));
+  }, [players, rememberPlayers]);
+
+  const toggleRemember = () => {
+    if (rememberPlayers) storageRemove();
+    setRememberPlayers(!rememberPlayers);
+  };
+
+  // Drag to reorder (pointer events, so it works with touch and mouse)
+  const rowRefs = useRef({});
+  const playersRef = useRef(players);
+  playersRef.current = players;
+  const [dragId, setDragId] = useState(null);
+  const onDragStart = (id, e) => {
+    e.preventDefault();
+    setDragId(id);
+  };
+  // Listen on the window while dragging: rows get moved around the page as the
+  // order changes, which would otherwise drop the pointer mid-drag.
+  useEffect(() => {
+    if (dragId === null) return;
+    const move = (e) => {
+      const list = playersRef.current;
+      const from = list.findIndex(p => p.id === dragId);
+      if (from < 0) return;
+      let to = from;
+      list.forEach((p, j) => {
+        const el = rowRefs.current[p.id];
+        if (!el || j === from) return;
+        const r = el.getBoundingClientRect();
+        const mid = r.top + r.height / 2;
+        if (j < from && e.clientY < mid) to = Math.min(to, j);
+        if (j > from && e.clientY > mid) to = Math.max(to, j);
+      });
+      if (to !== from) {
+        const next = [...list];
+        const [moved] = next.splice(from, 1);
+        next.splice(to, 0, moved);
+        playersRef.current = next;
+        setPlayers(next);
+      }
+    };
+    const end = () => setDragId(null);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+    };
+  }, [dragId]);
+
+  const shufflePlayers = () => {
+    const next = [...players];
+    for (let i = next.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [next[i], next[j]] = [next[j], next[i]];
+    }
+    setPlayers(next);
+  };
   const [scores, setScores] = useState([]);
   const [rounds, setRounds] = useState([]);
   const [currentRound, setCurrentRound] = useState(1);
@@ -185,7 +285,9 @@ function App() {
   // Setup
   const addPlayer = () => {
     if (players.length >= 6) return;
-    setPlayers([...players, { name: `Player ${players.length + 1}`, color: COLORS[players.length] }]);
+    const used = players.map(p => p.color.bg);
+    const color = COLORS.find(c => !used.includes(c.bg)) || COLORS[players.length];
+    setPlayers([...players, { id: newId(), name: `Player ${players.length + 1}`, color }]);
   };
   const removePlayer = (i) => {
     if (players.length <= 2) return;
@@ -320,7 +422,14 @@ function App() {
         <div style={S.card}>
           <h2 style={S.sectionTitle}>Players (in turn order)</h2>
           {players.map((p, i) => (
-            <div key={i} style={{ ...S.playerRow, borderLeft: `4px solid ${p.color.bg}` }}>
+            <div key={p.id} ref={el => { rowRefs.current[p.id] = el; }}
+              style={{
+                ...S.playerRow, borderLeft: `4px solid ${p.color.bg}`,
+                ...(dragId === p.id ? S.playerRowDragging : {}),
+              }}>
+              <div style={S.dragHandle} title="Drag to reorder"
+                onPointerDown={e => onDragStart(p.id, e)}>⋮⋮</div>
+              <span style={S.orderNum}>{i + 1}</span>
               <div style={{ ...S.colorDot, background: p.color.bg }} />
               <input style={S.nameInput} value={p.name}
                 onChange={e => updateName(i, e.target.value)}
@@ -331,9 +440,17 @@ function App() {
               )}
             </div>
           ))}
-          {players.length < 6 && (
-            <button style={S.addBtn} onClick={addPlayer}>+ Add Player</button>
-          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+            {players.length < 6 && (
+              <button style={{ ...S.addBtn, marginTop: 0, flex: 1 }} onClick={addPlayer}>+ Add Player</button>
+            )}
+            <button style={{ ...S.addBtn, marginTop: 0, flex: 1, borderStyle: "solid" }} onClick={shufflePlayers}>🔀 Shuffle Order</button>
+          </div>
+          <label style={S.rememberRow}>
+            <input type="checkbox" checked={rememberPlayers} onChange={toggleRemember}
+              style={{ width: 18, height: 18, accentColor: "#1565b0", margin: 0 }} />
+            <span>Remember players on this device</span>
+          </label>
         </div>
 
         <div style={S.card}>
@@ -608,7 +725,11 @@ const S = {
   subtitle: { display: "inline-block", background: "#1565b0", color: "#fff", fontSize: 14, letterSpacing: 3, margin: "8px 0 0", padding: "4px 18px", borderRadius: 4, textTransform: "uppercase", fontStyle: "italic", fontWeight: "bold" },
   card: { background: "#ffffff", boxShadow: "0 2px 10px rgba(21,101,176,0.10)", borderRadius: 12, padding: 20, marginBottom: 16, border: "1px solid #c9dbec" },
   sectionTitle: { fontSize: 12, letterSpacing: 3, textTransform: "uppercase", color: "#4f647a", margin: "0 0 14px", fontFamily: "sans-serif" },
-  playerRow: { display: "flex", alignItems: "center", gap: 10, marginBottom: 10, background: "#eef4fa", borderRadius: 8, padding: "8px 12px" },
+  playerRow: { display: "flex", alignItems: "center", gap: 10, marginBottom: 10, background: "#eef4fa", borderRadius: 8, padding: "8px 12px 8px 4px", position: "relative", transition: "box-shadow 0.15s ease, transform 0.15s ease" },
+  playerRowDragging: { background: "#ffffff", boxShadow: "0 6px 18px rgba(21,101,176,0.25)", transform: "scale(1.02)", zIndex: 2 },
+  dragHandle: { touchAction: "none", cursor: "grab", color: "#8799ab", fontSize: 18, letterSpacing: -3, padding: "6px 8px", userSelect: "none", lineHeight: 1 },
+  orderNum: { fontSize: 12, color: "#8799ab", fontFamily: "sans-serif", minWidth: 12, textAlign: "center" },
+  rememberRow: { display: "flex", alignItems: "center", gap: 10, marginTop: 14, fontSize: 14, color: "#2c3a4a", fontFamily: "sans-serif", cursor: "pointer" },
   colorDot: { width: 14, height: 14, borderRadius: "50%", flexShrink: 0 },
   nameInput: { flex: 1, background: "transparent", border: "none", color: "#1b2430", fontSize: 16, fontFamily: "Georgia, serif", outline: "none" },
   removeBtn: { background: "none", border: "none", color: "#9aa5b1", cursor: "pointer", fontSize: 14, padding: "0 4px" },
