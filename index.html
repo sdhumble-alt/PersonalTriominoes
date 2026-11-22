@@ -117,7 +117,8 @@ function useNumPad() {
   return { expr, waiting, total, handleKey, reset };
 }
 
-function RoundTable({ players, rounds, scores }) {
+function RoundTable({ players, rounds, scores, deductions = null }) {
+  const showDeductions = deductions && deductions.some(d => d > 0);
   return (
     <div style={{ overflowX: "auto" }}>
       <table style={S.table}>
@@ -136,6 +137,14 @@ function RoundTable({ players, rounds, scores }) {
               ))}
             </tr>
           ))}
+          {showDeductions && (
+            <tr>
+              <td style={{ ...S.td, textAlign: "left", color: "#4f647a", fontStyle: "italic" }}>Tiles left</td>
+              {deductions.map((d, i) => (
+                <td key={i} style={{ ...S.td, color: d > 0 ? "#d62828" : "#9aa5b1" }}>{d > 0 ? `−${d}` : "—"}</td>
+              ))}
+            </tr>
+          )}
           <tr>
             <td style={{ ...S.td, ...S.totalCell, textAlign: "left" }}>Total</td>
             {scores.map((s, i) => <td key={i} style={{ ...S.td, ...S.totalCell }}>{s}</td>)}
@@ -413,16 +422,18 @@ function App() {
                 <div style={{ fontSize: 13, color: "#2c3a4a", fontFamily: "sans-serif", marginBottom: 10 }}>
                   Deducting from <span style={{ color: players[deductTarget].color.bg, fontWeight: "bold" }}>{players[deductTarget].name}</span>
                 </div>
-                <NumPad expr={deductNumPad.expr} waiting={deductNumPad.waiting} onKey={deductNumPad.handleKey} />
-                <button style={{
-                  ...S.startBtn, marginTop: 10, boxShadow: "none",
-                  background: deductNumPad.total > 0
-                    ? `linear-gradient(135deg, ${players[deductTarget].color.bg}, ${players[deductTarget].color.light})`
-                    : "#c9dbec",
-                  color: deductNumPad.total > 0 ? "#fff" : "#9aa5b1",
-                }} onClick={confirmDeduct} disabled={deductNumPad.total <= 0}>
-                  Deduct {deductNumPad.total > 0 ? deductNumPad.total : ""} Points
-                </button>
+                <NumPad expr={deductNumPad.expr} waiting={deductNumPad.waiting} onKey={deductNumPad.handleKey}
+                  extra={
+                    <button style={{
+                      ...S.startBtn, flex: 1, marginTop: 0, padding: "10px 6px", fontSize: 14, letterSpacing: 1, boxShadow: "none",
+                      background: deductNumPad.total > 0
+                        ? `linear-gradient(135deg, ${players[deductTarget].color.bg}, ${players[deductTarget].color.light})`
+                        : "#c9dbec",
+                      color: deductNumPad.total > 0 ? "#fff" : "#9aa5b1",
+                    }} onClick={confirmDeduct} disabled={deductNumPad.total <= 0}>
+                      Deduct {deductNumPad.total > 0 ? deductNumPad.total : ""} Points
+                    </button>
+                  } />
               </div>
             )}
           </div>
@@ -430,7 +441,8 @@ function App() {
           {rounds.length > 0 && (
             <div style={S.card}>
               <h2 style={S.sectionTitle}>Round by Round</h2>
-              <RoundTable players={players} rounds={rounds} scores={scores} />
+              <RoundTable players={players} rounds={rounds} scores={scores}
+                deductions={players.map((_, i) => deductTotal(i))} />
             </div>
           )}
 
