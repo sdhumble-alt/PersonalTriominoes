@@ -77,6 +77,7 @@ function loadSavedPlayers() {
     return data.players.slice(0, 6).map((p, i) => ({
       id: newId(),
       name: String(p.name ?? ""),
+      side: p.side === "left" ? "left" : "right",
       color: COLORS.find(c => c.base === p.color) || COLORS[i],
     }));
   } catch { return null; }
@@ -280,7 +281,7 @@ function App() {
   // Keep the saved list in step with the setup screen while "Remember" is on
   useEffect(() => {
     if (!rememberPlayers) return;
-    storageSet(JSON.stringify({ players: players.map(p => ({ name: p.name, color: p.color.base })) }));
+    storageSet(JSON.stringify({ players: players.map(p => ({ name: p.name, color: p.color.base, side: p.side || "right" })) }));
   }, [players, rememberPlayers]);
 
   const toggleRemember = () => {
@@ -384,6 +385,12 @@ function App() {
     setSkipped(false);
     setCantPlay(false);
     setFirstPlay(false);
+  };
+
+  // Which side of the screen the current player's keypad sits on (tablet layout).
+  // Remembered per player, and saved with the players when "Remember" is on.
+  const toggleKeypadSide = () => {
+    setPlayers(ps => ps.map((p, i) => i === turnIdx ? { ...p, side: p.side === "left" ? "right" : "left" } : p));
   };
 
   const startTurn = (idx) => {
@@ -657,6 +664,7 @@ function App() {
   const current = inEntry ? players[turnIdx] : null;
   const isLastTurn = turnIdx === players.length - 1;
   const locked = cantPlay || skipped;
+  const keypadLeft = inEntry && current.side === "left";
   const chip = wide ? { ...S.bonusBtn, ...S.bonusBtnBig } : S.bonusBtn;
 
   const scoreGrid = (
@@ -697,6 +705,12 @@ function App() {
     <div style={{ ...S.entryHeader, background: current.color.bg }}>
       <TriangleIcon size={16} color="#fff" />
       <span style={{ ...S.entryTitle, flex: 1 }}>Scoring: {current.name}</span>
+      {wide && (
+        <button style={S.headerCancelBtn} onClick={toggleKeypadSide}
+          title={`Move ${current.name}'s keypad to the other side`}>
+          {keypadLeft ? "Keypad ⇢ right" : "⇠ Keypad left"}
+        </button>
+      )}
       <button style={S.headerCancelBtn} onClick={resetEntryFields}>Clear</button>
     </div>
   );
@@ -800,9 +814,10 @@ function App() {
         )}
 
         {inEntry && wide ? (
-          // Tablet: scores + adjustments on the left, keypad on the right
+          // Tablet: keypad on one side, scores + adjustments on the other.
+          // Each player picks which side their keypad goes on.
           <div style={S.split}>
-            <div>
+            <div style={{ order: keypadLeft ? 2 : 1, minWidth: 0 }}>
               {scoreGrid}
               <div style={S.entryPanel}>
                 <div style={S.entryBody}>
@@ -811,7 +826,7 @@ function App() {
                 </div>
               </div>
             </div>
-            <div style={S.entryPanel}>
+            <div style={{ ...S.entryPanel, order: keypadLeft ? 1 : 2 }}>
               {entryHeader}
               <div style={S.entryBody}>
                 {keypad}
